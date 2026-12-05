@@ -65,3 +65,4 @@ A ready-to-customize [buildozer.spec](buildozer.spec) template is included in th
    ```
 2. The compiled APK will be generated in `bin/`.
 3. On Android, `core/platform_bridge.py` and `services/sms_parser.py` automatically switch to `app_storage_path()`, `READ_SMS` (`content://sms/inbox`), and `CAMERA` runtime permissions.
+# apps
