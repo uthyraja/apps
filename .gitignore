@@ -1,0 +1,34 @@
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+
+# Buildozer & Android build artifacts
+.buildozer/
+bin/
+*.apk
+*.aab
+
+# Secrets, local databases & runtime data
+.env
+.env.*
+.device_key
+*.db
+*.sqlite
+*.sqlite3
+exports/
+charts/
+mplconfig/
+.kivy/
+
+# Test & IDE caches
+.pytest_cache/
+.coverage
+.vscode/
+.idea/
+.DS_Store

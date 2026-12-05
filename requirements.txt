@@ -1,0 +1,17 @@
+# Core UI (Desktop & Buildozer Android compatible)
+kivy>=2.2.1,<3.0.0
+kivymd>=1.2.0,<2.0.0
+
+# AI & OCR
+google-genai>=1.0.0
+pillow>=10.0.0
+pytesseract>=0.3.10
+pypdf>=4.0.0
+
+# Analytics, Charts & Exports
+matplotlib>=3.8.0
+openpyxl>=3.1.0
+reportlab>=4.0.0
+
+# Utilities
+python-dotenv>=1.0.0
