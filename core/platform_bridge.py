@@ -68,9 +68,30 @@ def get_exports_dir() -> Path:
     return exports
 
 
-def request_android_permissions(permissions: list[str] | None = None) -> bool:
-    """Request runtime Android permissions (SMS, Camera, Storage) when on Android."""
+def has_android_permission(permission: str) -> bool:
+    """Return True if the specified Android runtime permission is already granted."""
     if not is_android():
+        return True
+    try:
+        from android.permissions import check_permission  # type: ignore
+
+        return bool(check_permission(permission))
+    except Exception:
+        return False
+
+
+def request_android_permissions(
+    permissions: list[str] | None = None,
+    callback: Callable[[list[str], list[bool]], None] | None = None,
+) -> bool:
+    """Request runtime Android permissions (SMS, Camera, Storage) when on Android.
+
+    Note: `callback(permissions, grant_results)` may be invoked on a Java thread;
+    UI callers should dispatch UI work via `Clock.schedule_once`.
+    """
+    if not is_android():
+        if callback:
+            callback(permissions or [], [True for _ in (permissions or [])])
         return True
     perms = permissions or [
         "android.permission.READ_SMS",
@@ -81,7 +102,10 @@ def request_android_permissions(permissions: list[str] | None = None) -> bool:
     try:
         from android.permissions import request_permissions  # type: ignore
 
-        request_permissions(perms)
+        if callback is not None:
+            request_permissions(perms, callback)
+        else:
+            request_permissions(perms)
         return True
     except Exception:
         return False

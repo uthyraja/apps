@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 import sys
 import tempfile
 import types
@@ -9,9 +10,18 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from core.database import DatabaseRepository
 from services.bill_ocr import BillOCRService
 from services.categorizer import auto_categorize_merchant
-from services.sms_parser import AndroidSMSProvider, DesktopSMSProvider, SMSParser
+from services.sms_parser import (
+    AndroidSMSProvider,
+    DesktopSMSProvider,
+    SMSMessage,
+    SMSParser,
+    get_months_window_start,
+    is_credit_only_sms,
+    sync_android_sms_for_months,
+)
 
 
 class TestParsersAndCategorizer(unittest.TestCase):
@@ -130,6 +140,35 @@ class TestParsersAndCategorizer(unittest.TestCase):
             self.assertEqual(parsed.amount, 649.0)
             self.assertEqual(parsed.merchant, "Netflix India")
             self.assertEqual(parsed.suggested_category, "Entertainment")
+
+    def test_two_month_sms_window_credit_filter_and_sync(self) -> None:
+        self.assertEqual(get_months_window_start(2, date(2026, 12, 6)), date(2026, 11, 1))
+        self.assertEqual(get_months_window_start(2, date(2026, 1, 15)), date(2025, 12, 1))
+
+        self.assertTrue(is_credit_only_sms("Your A/c XX1234 is credited with INR 50,000.00 by Salary."))
+        self.assertFalse(is_credit_only_sms("ICICI Bank Acct XX4821 debited for Rs 485.00; SWIGGY credited."))
+
+        parser = SMSParser()
+        # Message without explicit date should use SMS inbox received_date fallback
+        parsed = parser.parse("Paid Rs 320.00 to Zomato via UPI", use_gemini=False, fallback_date="2026-11-18")
+        self.assertEqual(parsed.amount, 320.00)
+        self.assertEqual(parsed.tx_date, "2026-11-18")
+        self.assertEqual(parsed.suggested_category, "Food")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = DatabaseRepository(Path(tmpdir) / "sms_sync.db")
+            mock_provider = MagicMock(spec=AndroidSMSProvider)
+            mock_provider.fetch_sms_items.return_value = [
+                SMSMessage(body="Paid Rs 320.00 to Zomato via UPI", received_date="2026-11-18"),
+                SMSMessage(body="HDFC Bank: Rs 1,500.00 spent on Credit Card ending 9104 at BIGBASKET on 02-12-2026."),
+                SMSMessage(body="Your A/c XX1234 is credited with INR 50,000.00"),
+            ]
+            with patch("services.sms_parser.get_sms_provider", return_value=mock_provider):
+                scanned, added, skipped = sync_android_sms_for_months(db, months_back=2)
+                self.assertEqual((scanned, added, skipped), (3, 2, 0))
+                # Running again skips duplicates cleanly
+                scanned2, added2, skipped2 = sync_android_sms_for_months(db, months_back=2)
+                self.assertEqual((scanned2, added2, skipped2), (3, 0, 2))
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable
 
+from kivy.clock import Clock
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.filechooser import FileChooserListView
@@ -122,6 +123,64 @@ def show_file_chooser_dialog(
     )
     dialog.open()
     return dialog
+
+
+def trigger_android_sms_sync(
+    db,
+    on_synced: Callable[[str], None] | None = None,
+    months_back: int = 2,
+) -> None:
+    """Sync last `months_back` calendar months of bank/UPI SMS on Android with permission prompt."""
+    from core.platform_bridge import (
+        has_android_permission,
+        is_android,
+        request_android_permissions,
+    )
+    from services.sms_parser import sync_android_sms_for_months
+
+    if not is_android():
+        show_info_dialog(
+            "Desktop Mode",
+            "Direct Android SMS inbox sync (`android.provider.Telephony.Sms`) runs on Android APK builds. "
+            "On Desktop, use Add -> SMS Parse to paste SMS alerts or import a CSV/TXT file.",
+        )
+        return
+
+    def _run_sync() -> None:
+        try:
+            scanned, added, skipped = sync_android_sms_for_months(
+                db, months_back=months_back, limit=300
+            )
+            msg = (
+                f"Scanned {scanned} transaction SMS from the last {months_back} months:\n"
+                f"• Added: {added} new expense(s)\n"
+                f"• Skipped duplicates: {skipped}"
+            )
+            if on_synced:
+                on_synced(msg)
+            show_info_dialog("2-Month SMS Sync Complete", msg)
+        except Exception as exc:
+            show_info_dialog("Android SMS Sync", str(exc))
+
+    if not has_android_permission("android.permission.READ_SMS"):
+        def _on_perm(_perms, grants) -> None:
+            if grants and all(grants):
+                Clock.schedule_once(lambda _dt: _run_sync(), 0.1)
+            else:
+                Clock.schedule_once(
+                    lambda _dt: show_info_dialog(
+                        "SMS Permission Needed",
+                        "SMS permission was not granted. On sideloaded APKs (Android 13+), open "
+                        "Phone Settings -> Apps -> MyExpense -> 3-dots menu -> Allow restricted settings, "
+                        "then grant SMS permission.",
+                    ),
+                    0.1,
+                )
+
+        request_android_permissions(["android.permission.READ_SMS"], callback=_on_perm)
+        return
+
+    _run_sync()
 
 
 class AlertBanner(MDCard):

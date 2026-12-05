@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from kivy.metrics import dp
 from kivymd.uix.boxlayout import MDBoxLayout
-from kivymd.uix.button import MDIconButton, MDRaisedButton
+from kivymd.uix.button import MDFlatButton, MDIconButton, MDRaisedButton
 from kivymd.uix.card import MDCard
 from kivymd.uix.gridlayout import MDGridLayout
 from kivymd.uix.label import MDLabel
@@ -14,7 +14,13 @@ from kivymd.uix.scrollview import MDScrollView
 from core.database import DatabaseRepository
 from core.models import current_month_iso
 from services.analytics import AnalyticsService, format_inr
-from ui.widgets import AlertBanner, BudgetProgressCard, COLOR_CARD_BG, status_rgba
+from ui.widgets import (
+    AlertBanner,
+    BudgetProgressCard,
+    COLOR_CARD_BG,
+    status_rgba,
+    trigger_android_sms_sync,
+)
 
 
 class DashboardTab(MDBoxLayout):
@@ -25,29 +31,22 @@ class DashboardTab(MDBoxLayout):
         db: DatabaseRepository,
         analytics: AnalyticsService,
         on_quick_add=None,
+        on_data_changed=None,
         **kwargs,
     ) -> None:
         super().__init__(orientation="vertical", padding=dp(12), spacing=dp(10), **kwargs)
         self.db = db
         self.analytics = analytics
         self.on_quick_add = on_quick_add
+        self.on_data_changed = on_data_changed
 
-        header = MDBoxLayout(orientation="horizontal", size_hint_y=None, height=dp(44), spacing=dp(8))
+        header = MDBoxLayout(orientation="horizontal", size_hint_y=None, height=dp(40), spacing=dp(6))
         self.month_label = MDLabel(
             text=f"Budget Overview ({current_month_iso()})",
             font_style="H6",
             bold=True,
         )
         header.add_widget(self.month_label)
-        if self.on_quick_add:
-            header.add_widget(
-                MDRaisedButton(
-                    text="+ Add Expense",
-                    size_hint_x=None,
-                    width=dp(130),
-                    on_release=lambda *_: self.on_quick_add(),
-                )
-            )
         header.add_widget(
             MDIconButton(
                 icon="refresh",
@@ -55,6 +54,31 @@ class DashboardTab(MDBoxLayout):
             )
         )
         self.add_widget(header)
+
+        action_bar = MDGridLayout(
+            cols=2 if self.on_quick_add else 1,
+            spacing=dp(8),
+            size_hint_y=None,
+            height=dp(42),
+        )
+        action_bar.add_widget(
+            MDRaisedButton(
+                text="Sync SMS (2 Mo)",
+                on_release=lambda *_: trigger_android_sms_sync(
+                    self.db,
+                    on_synced=lambda _msg: self._after_sms_sync(),
+                    months_back=2,
+                ),
+            )
+        )
+        if self.on_quick_add:
+            action_bar.add_widget(
+                MDFlatButton(
+                    text="+ Add Expense",
+                    on_release=lambda *_: self.on_quick_add(),
+                )
+            )
+        self.add_widget(action_bar)
 
         self.scroll = MDScrollView()
         self.content = MDBoxLayout(
@@ -68,6 +92,11 @@ class DashboardTab(MDBoxLayout):
         self.add_widget(self.scroll)
 
         self.refresh()
+
+    def _after_sms_sync(self) -> None:
+        self.refresh()
+        if self.on_data_changed:
+            self.on_data_changed()
 
     def refresh(self) -> None:
         """Reload budget calculations, alert banners, and category progress bars."""

@@ -127,6 +127,7 @@ def run_gui(db, analytics) -> None:
                 db=db,
                 analytics=analytics,
                 on_quick_add=lambda: self.nav.switch_tab("add_expense"),
+                on_data_changed=self._on_data_changed,
             )
             self.add_tab = AddExpenseTab(
                 db=db,

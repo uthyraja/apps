@@ -98,7 +98,7 @@ def _get_or_create_device_key(key_dir: Path) -> bytes:
     safe_chmod(key_dir, 0o700)
     key_file = key_dir / ".device_key"
     if key_file.exists():
-        raw = key_file.read_bytes().strip()
+        raw = key_file.read_bytes()
         if len(raw) >= 32:
             safe_chmod(key_file, 0o600)
             return raw[:32]

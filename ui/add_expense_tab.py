@@ -18,13 +18,13 @@ from kivymd.uix.textfield import MDTextField
 
 from core.database import DatabaseRepository
 from core.models import PAYMENT_MODES, LineItem, Transaction, today_iso
-from core.platform_bridge import is_android, launch_android_camera
+from core.platform_bridge import launch_android_camera
 from core.security import is_sensitive_otp_sms, validate_amount, validate_iso_date
 from services.analytics import AnalyticsService, format_inr
 from services.bill_ocr import SUPPORTED_BILL_EXTENSIONS, BillOCRService
 from services.categorizer import auto_categorize_merchant
 from services.seeder import get_sample_indian_sms
-from services.sms_parser import DesktopSMSProvider, SMSParser, get_sms_provider
+from services.sms_parser import DesktopSMSProvider, SMSParser
 from ui.widgets import (
     COLOR_CARD_BG,
     COLOR_PRIMARY,
@@ -32,6 +32,7 @@ from ui.widgets import (
     show_confirm_dialog,
     show_file_chooser_dialog,
     show_info_dialog,
+    trigger_android_sms_sync,
 )
 
 
@@ -154,7 +155,7 @@ class AddExpenseTab(MDBoxLayout):
         btn_grid.add_widget(MDRaisedButton(text="Parse & Pre-fill", on_release=lambda *_: self._parse_sms_text()))
         btn_grid.add_widget(MDFlatButton(text="Load Sample SMS", on_release=lambda *_: self._load_sample_sms()))
         btn_grid.add_widget(MDFlatButton(text="Import CSV / TXT", on_release=lambda *_: self._choose_sms_file()))
-        btn_grid.add_widget(MDFlatButton(text="Read Android Inbox", on_release=lambda *_: self._read_android_sms()))
+        btn_grid.add_widget(MDFlatButton(text="Sync 2M SMS (Android)", on_release=lambda *_: self._read_android_sms()))
         card.add_widget(btn_grid)
 
         self.sms_status_label = MDLabel(
@@ -459,19 +460,11 @@ class AddExpenseTab(MDBoxLayout):
         self._process_sms_messages(messages)
 
     def _read_android_sms(self) -> None:
-        if not is_android():
-            show_info_dialog(
-                "Desktop Mode",
-                "Direct Android SMS inbox reading (`android.provider.Telephony.Sms`) runs on Android APK builds. "
-                "On Desktop, paste SMS alerts or import a CSV/TXT file.",
-            )
-            return
-        try:
-            provider = get_sms_provider(prefer_android_inbox=True)
-            messages = provider.fetch_messages(limit=25)
-            self._process_sms_messages(messages)
-        except Exception as exc:
-            show_info_dialog("Android SMS Error", str(exc))
+        trigger_android_sms_sync(
+            self.db,
+            on_synced=self._refresh_alerts_and_notify,
+            months_back=2,
+        )
 
     def _process_sms_messages(self, messages: list[str]) -> None:
         parser = self._make_sms_parser()
