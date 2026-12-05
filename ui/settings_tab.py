@@ -29,6 +29,7 @@ class SettingsTab(MDBoxLayout):
         self,
         db: DatabaseRepository,
         on_settings_changed=None,
+        defer_load: bool = True,
         **kwargs,
     ) -> None:
         super().__init__(orientation="vertical", padding=dp(12), spacing=dp(8), **kwargs)
@@ -37,6 +38,7 @@ class SettingsTab(MDBoxLayout):
         self._budget_inputs: dict[str, MDTextField] = {}
         self._rule_cat_menu: MDDropdownMenu | None = None
         self._rule_target_category = "Food"
+        self._dirty = True
 
         self.scroll = MDScrollView()
         self.container = MDBoxLayout(
@@ -49,9 +51,18 @@ class SettingsTab(MDBoxLayout):
         self.scroll.add_widget(self.container)
         self.add_widget(self.scroll)
 
-        self.refresh()
+        if not defer_load:
+            self.refresh()
+
+    def mark_dirty(self) -> None:
+        self._dirty = True
+
+    def refresh_if_needed(self) -> None:
+        if self._dirty:
+            self.refresh()
 
     def refresh(self) -> None:
+        self._dirty = False
         self.container.clear_widgets()
         self._budget_inputs.clear()
 

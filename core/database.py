@@ -278,6 +278,26 @@ class DatabaseRepository:
             )
             return cursor.rowcount > 0
 
+    def update_transaction_category(
+        self,
+        tx_id: int,
+        category: str,
+        save_merchant_rule: bool = False,
+    ) -> Transaction | None:
+        """Update only a transaction's category while preserving its duplicate fingerprint."""
+        tx = self.get_transaction(tx_id)
+        if tx is None:
+            return None
+        clean_cat = sanitize_text(category, max_len=60) or "Others"
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE transactions SET category = ? WHERE id = ?",
+                (clean_cat, tx_id),
+            )
+        if save_merchant_rule and tx.merchant.strip():
+            self.add_merchant_rule(tx.merchant.strip(), clean_cat)
+        return self.get_transaction(tx_id)
+
     def delete_transaction(self, tx_id: int) -> bool:
         """Delete a transaction by ID."""
         with self._connect() as conn:
@@ -330,8 +350,9 @@ class DatabaseRepository:
         amount: float,
         tx_date: str,
         merchant: str,
+        raw_source_text: str = "",
     ) -> list[Transaction]:
-        """Return existing transactions matching the same amount, date, and merchant."""
+        """Return existing transactions matching the same amount, date, merchant, or raw SMS text."""
         fingerprint = compute_tx_fingerprint(amount, tx_date, merchant)
         with self._connect() as conn:
             rows = conn.execute(
@@ -340,6 +361,19 @@ class DatabaseRepository:
             ).fetchall()
             if rows:
                 return [self._row_to_transaction(row) for row in rows]
+
+            safe_raw = sanitize_text(raw_source_text, max_len=1500) if raw_source_text else ""
+            if safe_raw:
+                raw_rows = conn.execute(
+                    """
+                    SELECT * FROM transactions
+                    WHERE ABS(amount - ?) < 0.01 AND tx_date = ? AND raw_source_text = ?
+                    ORDER BY id DESC
+                    """,
+                    (float(amount), tx_date.strip(), safe_raw),
+                ).fetchall()
+                if raw_rows:
+                    return [self._row_to_transaction(row) for row in raw_rows]
 
             # Secondary fuzzy check: exact amount and date, where merchant substrings overlap
             norm_m = " ".join((merchant or "").strip().lower().split())

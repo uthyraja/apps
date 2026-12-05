@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from core.database import DatabaseRepository
+from services.analytics import AnalyticsService
 from services.bill_ocr import BillOCRService
 from services.categorizer import auto_categorize_merchant
 from services.sms_parser import (
@@ -20,6 +21,7 @@ from services.sms_parser import (
     SMSParser,
     get_months_window_start,
     is_credit_only_sms,
+    resolve_sms_sync_months,
     sync_android_sms_for_months,
 )
 
@@ -169,6 +171,65 @@ class TestParsersAndCategorizer(unittest.TestCase):
                 # Running again skips duplicates cleanly
                 scanned2, added2, skipped2 = sync_android_sms_for_months(db, months_back=2)
                 self.assertEqual((scanned2, added2, skipped2), (3, 0, 2))
+
+    def test_first_sync_2m_then_1m_category_modify_no_duplicate_and_month_filter(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = DatabaseRepository(Path(tmpdir) / "sync_window.db")
+            analytics = AnalyticsService(db)
+            self.assertEqual(resolve_sms_sync_months(db), 2)
+
+            mock_provider = MagicMock(spec=AndroidSMSProvider)
+            # Permission denied should keep first-time 2-month window intact
+            mock_provider.fetch_sms_items.side_effect = PermissionError("Denied")
+            with patch("services.sms_parser.get_sms_provider", return_value=mock_provider):
+                with self.assertRaises(PermissionError):
+                    sync_android_sms_for_months(db)
+            self.assertEqual(resolve_sms_sync_months(db), 2)
+
+            # First successful sync uses 2 months, then switches to 1 month permanently
+            mock_provider.fetch_sms_items.side_effect = None
+            sms_nov = SMSMessage(
+                body="Paid Rs 420.00 to Zomato on 15-11-2026 via UPI",
+                received_date="2026-11-15",
+            )
+            sms_dec_merchant = SMSMessage(
+                body="ICICI Bank Acct XX4821 debited for Rs 799.00 on 03-12-2026; UNKNOWN SHOP credited.",
+                received_date="2026-12-03",
+            )
+            mock_provider.fetch_sms_items.return_value = [sms_nov, sms_dec_merchant]
+            added_txs = []
+            with patch("services.sms_parser.get_sms_provider", return_value=mock_provider):
+                scanned, added, skipped = sync_android_sms_for_months(db, added_txs=added_txs)
+
+            mock_provider.fetch_sms_items.assert_called_with(limit=300, months_back=2)
+            self.assertEqual((scanned, added, skipped), (2, 2, 0))
+            self.assertEqual(len(added_txs), 2)
+            self.assertEqual(resolve_sms_sync_months(db), 1)
+
+            # Modify category of December synced item; verify rule + updated category persisted
+            dec_tx = next(t for t in added_txs if t.tx_date == "2026-12-03")
+            updated = db.update_transaction_category(dec_tx.id, "Groceries", save_merchant_rule=True)
+            self.assertIsNotNone(updated)
+            self.assertEqual(updated.category, "Groceries")
+
+            # Subsequent sync calls provider with months_back=1 and does NOT duplicate or reset category
+            sms_dec_new = SMSMessage(
+                body="Paid Rs 250.00 to Swiggy on 04-12-2026 via UPI",
+                received_date="2026-12-04",
+            )
+            mock_provider.fetch_sms_items.return_value = [sms_dec_merchant, sms_dec_new]
+            with patch("services.sms_parser.get_sms_provider", return_value=mock_provider):
+                scanned2, added2, skipped2 = sync_android_sms_for_months(db)
+
+            mock_provider.fetch_sms_items.assert_called_with(limit=300, months_back=1)
+            self.assertEqual((scanned2, added2, skipped2), (2, 1, 1))
+            self.assertEqual(db.get_transaction(dec_tx.id).category, "Groceries")
+
+            # Current-month category filter returns ONLY that category in the target month
+            dec_groceries = analytics.get_month_transactions("2026-12", category="Groceries")
+            dec_food = analytics.get_month_transactions("2026-12", category="Food")
+            self.assertEqual([t.amount for t in dec_groceries], [799.00])
+            self.assertEqual([t.amount for t in dec_food], [250.00])
 
 
 if __name__ == "__main__":

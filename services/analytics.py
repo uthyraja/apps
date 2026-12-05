@@ -81,16 +81,46 @@ class AnalyticsService:
 
     def __init__(self, db: DatabaseRepository) -> None:
         self.db = db
+        self._pyplot = None
 
     def get_today_spend(self, ref_date: str | None = None) -> float:
         target = ref_date or today_iso()
         txs = self.db.list_transactions(TransactionFilter(start_date=target, end_date=target))
         return round(sum(tx.amount for tx in txs), 2)
 
-    def get_month_transactions(self, month: str | None = None) -> list[Transaction]:
+    def get_month_transactions(
+        self,
+        month: str | None = None,
+        category: str | None = None,
+    ) -> list[Transaction]:
         target_month = month or current_month_iso()
         start_d, end_d = _month_date_bounds(target_month)
-        return self.db.list_transactions(TransactionFilter(start_date=start_d, end_date=end_d))
+        return self.db.list_transactions(
+            TransactionFilter(
+                start_date=start_d,
+                end_date=end_d,
+                category=category or "All",
+            )
+        )
+
+    def get_month_date_bounds(self, month: str | None = None) -> tuple[str, str]:
+        """Return (YYYY-MM-01, YYYY-MM-last_day) bounds for `month`."""
+        return _month_date_bounds(month or current_month_iso())
+
+    def get_period_transactions(
+        self,
+        start_date: str,
+        end_date: str,
+        category: str | None = None,
+    ) -> list[Transaction]:
+        """Return transactions between `start_date` and `end_date`, optionally filtered by `category`."""
+        return self.db.list_transactions(
+            TransactionFilter(
+                start_date=start_date,
+                end_date=end_date,
+                category=category or "All",
+            )
+        )
 
     def get_month_spend(self, month: str | None = None) -> float:
         txs = self.get_month_transactions(month)
@@ -119,12 +149,13 @@ class AnalyticsService:
 
         return pct, color, alert
 
-    def get_budget_overview(self, month: str | None = None) -> tuple[BudgetStatus, list[BudgetStatus]]:
-        """Return overall monthly BudgetStatus and per-category BudgetStatus list."""
-        target_month = month or current_month_iso()
-        budgets = self.db.list_budgets(target_month)
-        txs = self.get_month_transactions(target_month)
-
+    def _build_budget_overview(
+        self,
+        txs: list[Transaction],
+        budgets: dict[str, float],
+        overall_label: str,
+        limit_multiplier: int = 1,
+    ) -> tuple[BudgetStatus, list[BudgetStatus]]:
         spent_by_cat: dict[str, float] = defaultdict(float)
         total_spent = 0.0
         for tx in txs:
@@ -132,10 +163,11 @@ class AnalyticsService:
             total_spent += tx.amount
         total_spent = round(total_spent, 2)
 
-        total_limit = budgets.get(TOTAL_BUDGET_KEY, 0.0)
+        scale = max(1, int(limit_multiplier))
+        total_limit = budgets.get(TOTAL_BUDGET_KEY, 0.0) * scale
         tot_pct, tot_color, tot_alert = self._classify_status(total_spent, total_limit)
         overall = BudgetStatus(
-            category="Overall Monthly Budget",
+            category=overall_label,
             limit_amount=round(total_limit, 2),
             spent_amount=total_spent,
             remaining_amount=round(total_limit - total_spent, 2),
@@ -151,7 +183,7 @@ class AnalyticsService:
 
         per_category: list[BudgetStatus] = []
         for cat_name in categories:
-            limit_val = round(budgets.get(cat_name, 0.0), 2)
+            limit_val = round(budgets.get(cat_name, 0.0) * scale, 2)
             spent_val = round(spent_by_cat.get(cat_name, 0.0), 2)
             pct, color, alert = self._classify_status(spent_val, limit_val)
             per_category.append(
@@ -167,9 +199,45 @@ class AnalyticsService:
             )
         return overall, per_category
 
-    def get_active_alerts(self, month: str | None = None) -> list[dict[str, str]]:
+    def get_budget_overview(self, month: str | None = None) -> tuple[BudgetStatus, list[BudgetStatus]]:
+        """Return overall monthly BudgetStatus and per-category BudgetStatus list."""
+        target_month = month or current_month_iso()
+        budgets = self.db.list_budgets(target_month)
+        txs = self.get_month_transactions(target_month)
+        return self._build_budget_overview(
+            txs,
+            budgets,
+            overall_label="Overall Monthly Budget",
+            limit_multiplier=1,
+        )
+
+    def get_period_overview(
+        self,
+        start_date: str,
+        end_date: str,
+    ) -> tuple[BudgetStatus, list[BudgetStatus]]:
+        """Return BudgetStatus summary for an arbitrary inclusive date range."""
+        start_d = date.fromisoformat(validate_iso_date(start_date))
+        end_d = date.fromisoformat(validate_iso_date(end_date))
+        if end_d < start_d:
+            raise ValueError("End date must be on or after start date.")
+        months_spanned = max(1, (end_d.year - start_d.year) * 12 + (end_d.month - start_d.month) + 1)
+        budgets = self.db.list_budgets(end_d.strftime("%Y-%m"))
+        txs = self.get_period_transactions(start_d.isoformat(), end_d.isoformat())
+        return self._build_budget_overview(
+            txs,
+            budgets,
+            overall_label=f"Period Budget ({months_spanned} mo)" if months_spanned > 1 else "Overall Monthly Budget",
+            limit_multiplier=months_spanned,
+        )
+
+    def get_active_alerts(
+        self,
+        month: str | None = None,
+        overview: tuple[BudgetStatus, list[BudgetStatus]] | None = None,
+    ) -> list[dict[str, str]]:
         """Return alert messages for overall/category budgets crossing 80% or 100%."""
-        overall, per_cat = self.get_budget_overview(month)
+        overall, per_cat = overview if overview is not None else self.get_budget_overview(month)
         alerts: list[dict[str, str]] = []
 
         for item in [overall, *per_cat]:
@@ -224,7 +292,13 @@ class AnalyticsService:
     # Matplotlib Charts (headless Agg backend -> PNG for Kivy/Android)
     # ------------------------------------------------------------------
     def _get_pyplot(self):
+        if self._pyplot is not None:
+            return self._pyplot
+        import logging
         import os
+
+        for logger_name in ("matplotlib", "matplotlib.font_manager", "PIL"):
+            logging.getLogger(logger_name).setLevel(logging.WARNING)
 
         mpl_dir = self.db.db_path.parent / "mplconfig"
         mpl_dir.mkdir(parents=True, exist_ok=True)
@@ -235,6 +309,7 @@ class AnalyticsService:
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
 
+        self._pyplot = plt
         return plt
 
     def generate_category_pie_chart(

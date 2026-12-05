@@ -549,14 +549,24 @@ class SMSParser:
             return ""
 
 
+SMS_INITIAL_SYNC_DONE_KEY = "sms_initial_sync_done"
+
+
+def resolve_sms_sync_months(db) -> int:
+    """Return 2 calendar months for first-time sync, then 1 month thereafter."""
+    return 1 if db.get_setting(SMS_INITIAL_SYNC_DONE_KEY, "") == "1" else 2
+
+
 def sync_android_sms_for_months(
     db,
-    months_back: int = 2,
+    months_back: int | None = None,
     limit: int = 300,
+    added_txs: list | None = None,
 ) -> tuple[int, int, int]:
-    """Fetch and import non-duplicate bank/UPI SMS from Android inbox for `months_back`.
+    """Fetch and import non-duplicate bank/UPI SMS from Android inbox.
 
-    Returns (scanned_count, added_count, skipped_duplicates).
+    Uses 2 calendar months on first sync and 1 month thereafter unless `months_back`
+    is explicitly provided. Returns (scanned_count, added_count, skipped_duplicates).
     """
     from core.models import Transaction
 
@@ -566,8 +576,10 @@ def sync_android_sms_for_months(
             "Direct SMS inbox sync is only available on Android devices."
         )
 
-    items = provider.fetch_sms_items(limit=limit, months_back=months_back)
+    effective_months = months_back if months_back is not None else resolve_sms_sync_months(db)
+    items = provider.fetch_sms_items(limit=limit, months_back=effective_months)
     if not items:
+        db.set_setting(SMS_INITIAL_SYNC_DONE_KEY, "1")
         return 0, 0, 0
 
     api_key = db.get_setting("gemini_api_key", "")
@@ -585,24 +597,32 @@ def sync_android_sms_for_months(
     for parsed in parsed_list:
         if parsed.amount is None:
             continue
-        dups = db.find_duplicate_transactions(parsed.amount, parsed.tx_date, parsed.merchant)
+        dups = db.find_duplicate_transactions(
+            parsed.amount,
+            parsed.tx_date,
+            parsed.merchant,
+            raw_source_text=parsed.raw_text,
+        )
         if dups:
             skipped += 1
             continue
         mode = parsed.payment_mode if parsed.payment_mode in PAYMENT_MODES else "UPI"
-        db.add_transaction(
-            Transaction(
-                amount=parsed.amount,
-                category=parsed.suggested_category,
-                payment_mode=mode,
-                tx_date=parsed.tx_date,
-                merchant=parsed.merchant,
-                notes=f"Auto-synced from Android SMS ({parsed.parser_used})",
-                source="sms",
-                account_last4=parsed.account_last4,
-                tags=["sms-sync"],
-                raw_source_text=parsed.raw_text,
-            )
+        tx = Transaction(
+            amount=parsed.amount,
+            category=parsed.suggested_category,
+            payment_mode=mode,
+            tx_date=parsed.tx_date,
+            merchant=parsed.merchant,
+            notes=f"Auto-synced from Android SMS ({parsed.parser_used})",
+            source="sms",
+            account_last4=parsed.account_last4,
+            tags=["sms-sync"],
+            raw_source_text=parsed.raw_text,
         )
+        db.add_transaction(tx)
+        if added_txs is not None:
+            added_txs.append(tx)
         added += 1
+
+    db.set_setting(SMS_INITIAL_SYNC_DONE_KEY, "1")
     return len(items), added, skipped

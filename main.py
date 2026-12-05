@@ -107,6 +107,8 @@ def run_gui(db, analytics) -> None:
 
     class ExpenseTrackerApp(MDApp):
         def build(self):
+            from kivy.clock import Clock
+
             self.title = "MyExpense (INR)"
             self.theme_cls.theme_style = "Light"
             self.theme_cls.primary_palette = "Blue"
@@ -121,13 +123,14 @@ def run_gui(db, analytics) -> None:
             )
             layout.add_widget(top_bar)
 
-            self.nav = MDBottomNavigation()
+            self.nav = MDBottomNavigation(transition_duration=0.05)
 
             self.dashboard_tab = DashboardTab(
                 db=db,
                 analytics=analytics,
                 on_quick_add=lambda: self.nav.switch_tab("add_expense"),
                 on_data_changed=self._on_data_changed,
+                on_open_category_reports=self._open_month_category_in_reports,
             )
             self.add_tab = AddExpenseTab(
                 db=db,
@@ -138,10 +141,12 @@ def run_gui(db, analytics) -> None:
                 db=db,
                 analytics=analytics,
                 on_data_changed=self._on_data_changed,
+                defer_load=True,
             )
             self.settings_tab = SettingsTab(
                 db=db,
                 on_settings_changed=self._on_data_changed,
+                defer_load=True,
             )
 
             tab_specs = (
@@ -156,22 +161,53 @@ def run_gui(db, analytics) -> None:
                 item.add_widget(widget)
                 self.nav.add_widget(item)
 
-            self.nav.bind(on_tab_switch=self._on_tab_switch)
+            self._clock = Clock
+            self.nav.bind(on_switch_tabs=self._on_tab_switch)
             layout.add_widget(self.nav)
             root_screen.add_widget(layout)
             return root_screen
 
-        def _on_data_changed(self) -> None:
-            self.dashboard_tab.refresh()
-            self.reports_tab.refresh(render_chart=False)
+        def _active_tab_name(self) -> str:
+            try:
+                return self.nav.ids.tab_manager.current
+            except Exception:
+                return "dashboard"
 
-        def _on_tab_switch(self, _instance, _item, _item_icon, tab_name: str) -> None:
-            if tab_name == "dashboard":
+        def _on_data_changed(self) -> None:
+            active = self._active_tab_name()
+            self.add_tab.refresh_sync_label()
+
+            if active == "dashboard":
                 self.dashboard_tab.refresh()
+            else:
+                self.dashboard_tab.mark_dirty()
+
+            if active == "reports":
+                self.reports_tab.refresh(render_chart=False)
+            else:
+                self.reports_tab.mark_dirty()
+
+            if active != "settings":
+                self.settings_tab.mark_dirty()
+
+        def _open_month_category_in_reports(
+            self,
+            start_date: str,
+            end_date: str,
+            category: str | None,
+        ) -> None:
+            self.reports_tab.apply_date_range_filter(start_date, end_date, category)
+            self.nav.switch_tab("reports")
+
+        def _on_tab_switch(self, _instance, _item, tab_name: str) -> None:
+            if tab_name == "dashboard":
+                self._clock.schedule_once(lambda _dt: self.dashboard_tab.refresh_if_needed(), 0)
+            elif tab_name == "add_expense":
+                self.add_tab.refresh_sync_label()
             elif tab_name == "reports":
-                self.reports_tab.refresh(render_chart=True)
+                self._clock.schedule_once(lambda _dt: self.reports_tab.refresh_if_needed(render_chart=True), 0)
             elif tab_name == "settings":
-                self.settings_tab.refresh()
+                self._clock.schedule_once(lambda _dt: self.settings_tab.refresh_if_needed(), 0)
 
     ExpenseTrackerApp().run()
 

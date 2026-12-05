@@ -24,7 +24,7 @@ from services.analytics import AnalyticsService, format_inr
 from services.bill_ocr import SUPPORTED_BILL_EXTENSIONS, BillOCRService
 from services.categorizer import auto_categorize_merchant
 from services.seeder import get_sample_indian_sms
-from services.sms_parser import DesktopSMSProvider, SMSParser
+from services.sms_parser import DesktopSMSProvider, SMSParser, resolve_sms_sync_months
 from ui.widgets import (
     COLOR_CARD_BG,
     COLOR_PRIMARY,
@@ -32,6 +32,7 @@ from ui.widgets import (
     show_confirm_dialog,
     show_file_chooser_dialog,
     show_info_dialog,
+    show_sms_sync_result_dialog,
     trigger_android_sms_sync,
 )
 
@@ -155,7 +156,11 @@ class AddExpenseTab(MDBoxLayout):
         btn_grid.add_widget(MDRaisedButton(text="Parse & Pre-fill", on_release=lambda *_: self._parse_sms_text()))
         btn_grid.add_widget(MDFlatButton(text="Load Sample SMS", on_release=lambda *_: self._load_sample_sms()))
         btn_grid.add_widget(MDFlatButton(text="Import CSV / TXT", on_release=lambda *_: self._choose_sms_file()))
-        btn_grid.add_widget(MDFlatButton(text="Sync 2M SMS (Android)", on_release=lambda *_: self._read_android_sms()))
+        self.android_sync_btn = MDFlatButton(
+            text=self._android_sync_label(),
+            on_release=lambda *_: self._read_android_sms(),
+        )
+        btn_grid.add_widget(self.android_sync_btn)
         card.add_widget(btn_grid)
 
         self.sms_status_label = MDLabel(
@@ -459,11 +464,23 @@ class AddExpenseTab(MDBoxLayout):
             return
         self._process_sms_messages(messages)
 
+    def _android_sync_label(self) -> str:
+        months = resolve_sms_sync_months(self.db)
+        return "Sync 2M SMS (Android)" if months >= 2 else "Sync 1M SMS (Android)"
+
+    def refresh_sync_label(self) -> None:
+        if hasattr(self, "android_sync_btn"):
+            self.android_sync_btn.text = self._android_sync_label()
+
+    def _on_android_synced(self, msg: str) -> None:
+        self.refresh_sync_label()
+        self._refresh_alerts_and_notify(msg)
+
     def _read_android_sms(self) -> None:
         trigger_android_sms_sync(
             self.db,
-            on_synced=self._refresh_alerts_and_notify,
-            months_back=2,
+            on_synced=self._on_android_synced,
+            on_data_changed=self.on_expense_saved,
         )
 
     def _process_sms_messages(self, messages: list[str]) -> None:
@@ -491,32 +508,43 @@ class AddExpenseTab(MDBoxLayout):
             )
         else:
             def _import_all() -> None:
-                added = 0
+                added_txs: list[Transaction] = []
                 skipped = 0
                 for item in valid:
                     if item.amount is None:
                         continue
-                    dups = self.db.find_duplicate_transactions(item.amount, item.tx_date, item.merchant)
+                    dups = self.db.find_duplicate_transactions(
+                        item.amount,
+                        item.tx_date,
+                        item.merchant,
+                        raw_source_text=item.raw_text,
+                    )
                     if dups:
                         skipped += 1
                         continue
-                    self.db.add_transaction(
-                        Transaction(
-                            amount=item.amount,
-                            category=item.suggested_category,
-                            payment_mode=item.payment_mode if item.payment_mode in PAYMENT_MODES else "UPI",
-                            tx_date=item.tx_date,
-                            merchant=item.merchant,
-                            notes=f"Batch SMS import ({item.parser_used})",
-                            source="sms",
-                            account_last4=item.account_last4,
-                            raw_source_text=item.raw_text,
-                        )
+                    tx = Transaction(
+                        amount=item.amount,
+                        category=item.suggested_category,
+                        payment_mode=item.payment_mode if item.payment_mode in PAYMENT_MODES else "UPI",
+                        tx_date=item.tx_date,
+                        merchant=item.merchant,
+                        notes=f"Batch SMS import ({item.parser_used})",
+                        source="sms",
+                        account_last4=item.account_last4,
+                        raw_source_text=item.raw_text,
                     )
-                    added += 1
-                self._refresh_alerts_and_notify(
-                    f"Batch SMS complete: {added} added, {skipped} duplicate(s) skipped."
-                )
+                    self.db.add_transaction(tx)
+                    added_txs.append(tx)
+                summary = f"Batch SMS complete: {len(added_txs)} added, {skipped} duplicate(s) skipped."
+                self._refresh_alerts_and_notify(summary)
+                if added_txs:
+                    show_sms_sync_result_dialog(
+                        self.db,
+                        title="Batch SMS Import Complete",
+                        summary_text=summary,
+                        added_txs=added_txs,
+                        on_data_changed=self.on_expense_saved,
+                    )
 
             show_confirm_dialog(
                 "Batch SMS Import",

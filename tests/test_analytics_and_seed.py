@@ -92,6 +92,28 @@ class TestAnalyticsAndSeeder(unittest.TestCase):
         repo = DatabaseRepository(cli_db)
         self.assertGreaterEqual(len(repo.list_transactions()), 10)
 
+    def test_period_overview_and_category_filter(self) -> None:
+        self.db.set_budget(TOTAL_BUDGET_KEY, 10000.0, month="2026-12")
+        self.db.set_budget("Food", 2000.0, month="2026-12")
+        self.db.add_transaction(Transaction(500.0, "Food", "UPI", "2026-11-15", "Zomato"))
+        self.db.add_transaction(Transaction(300.0, "Groceries", "UPI", "2026-11-20", "DMart"))
+        self.db.add_transaction(Transaction(700.0, "Food", "UPI", "2026-12-03", "Swiggy"))
+
+        # Single current month returns only December
+        dec_food = self.analytics.get_month_transactions("2026-12", category="Food")
+        self.assertEqual([t.amount for t in dec_food], [700.0])
+
+        # Custom 2-month period aggregates across Nov + Dec cleanly
+        overall, per_cat = self.analytics.get_period_overview("2026-11-01", "2026-12-06")
+        self.assertEqual(overall.spent_amount, 1500.0)
+        self.assertEqual(overall.limit_amount, 20000.0)  # 2 months * 10000
+        by_cat = {s.category: s for s in per_cat}
+        self.assertEqual(by_cat["Food"].spent_amount, 1200.0)
+        self.assertEqual(by_cat["Groceries"].spent_amount, 300.0)
+
+        period_food = self.analytics.get_period_transactions("2026-11-01", "2026-12-06", category="Food")
+        self.assertEqual(sorted(t.amount for t in period_food), [500.0, 700.0])
+
 
 if __name__ == "__main__":
     unittest.main()

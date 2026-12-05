@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+from kivy.clock import Clock
 from kivy.metrics import dp
 from kivy.uix.image import Image
 from kivymd.uix.boxlayout import MDBoxLayout
@@ -23,6 +24,7 @@ from services.analytics import AnalyticsService, format_inr
 from ui.widgets import (
     COLOR_CARD_BG,
     COLOR_PRIMARY,
+    show_category_picker_dialog,
     show_confirm_dialog,
     show_file_chooser_dialog,
     show_info_dialog,
@@ -32,11 +34,14 @@ from ui.widgets import (
 class ReportsTab(MDBoxLayout):
     """Filterable transaction history, Matplotlib charts, and CSV/Excel/PDF export."""
 
+    PAGE_SIZE = 25
+
     def __init__(
         self,
         db: DatabaseRepository,
         analytics: AnalyticsService,
         on_data_changed=None,
+        defer_load: bool = True,
         **kwargs,
     ) -> None:
         super().__init__(orientation="vertical", padding=dp(12), spacing=dp(8), **kwargs)
@@ -50,6 +55,10 @@ class ReportsTab(MDBoxLayout):
         self._cat_menu: MDDropdownMenu | None = None
         self._mode_menu: MDDropdownMenu | None = None
         self._filtered_txs: list[Transaction] = []
+        self._visible_limit = self.PAGE_SIZE
+        self._dirty = True
+        self._last_chart_sig: tuple | None = None
+        self._chart_event = None
 
         self._chart_path = get_app_data_dir() / "charts" / "active_report_chart.png"
 
@@ -67,7 +76,8 @@ class ReportsTab(MDBoxLayout):
         self._build_filters_card()
         self._build_charts_card()
         self._build_export_and_table_section()
-        self.refresh(render_chart=False)
+        if not defer_load:
+            self.refresh(render_chart=False)
 
     def _build_filters_card(self) -> None:
         card = MDCard(
@@ -251,11 +261,49 @@ class ReportsTab(MDBoxLayout):
         self.mode_filter_btn.text = "Mode: All"
         self.refresh()
 
+    def apply_month_filter(self, month: str, category: str | None = None) -> None:
+        """Scope Reports tab strictly to `month` and optional `category`."""
+        start_d, end_d = self.analytics.get_month_date_bounds(month)
+        self.apply_date_range_filter(start_d, end_d, category=category)
+
+    def apply_date_range_filter(
+        self,
+        start_date: str,
+        end_date: str,
+        category: str | None = None,
+    ) -> None:
+        """Scope Reports tab strictly to an inclusive date range and optional `category`."""
+        self.start_date_field.text = start_date
+        self.end_date_field.text = end_date
+        self.search_field.text = ""
+        self._selected_category = category or "All"
+        self._selected_mode = "All"
+        self.cat_filter_btn.text = f"Category: {self._selected_category}"
+        self.mode_filter_btn.text = "Mode: All"
+        self.refresh(render_chart=True, defer_chart=True)
+
+    def mark_dirty(self) -> None:
+        self._dirty = True
+        self._last_chart_sig = None
+
+    def refresh_if_needed(self, render_chart: bool = True) -> None:
+        if self._dirty:
+            self.refresh(render_chart=render_chart, defer_chart=True)
+        elif render_chart and self._last_chart_sig is None:
+            self._schedule_chart_render()
+
     def _switch_chart(self, kind: str) -> None:
         self._chart_kind = kind
-        self._render_chart()
+        self._render_chart(force=True)
 
-    def refresh(self, render_chart: bool = True) -> None:
+    def _schedule_chart_render(self) -> None:
+        if self._chart_event is not None:
+            self._chart_event.cancel()
+        self._chart_event = Clock.schedule_once(lambda _dt: self._render_chart(), 0.04)
+
+    def refresh(self, render_chart: bool = True, defer_chart: bool = False) -> None:
+        self._dirty = False
+        self._visible_limit = self.PAGE_SIZE
         tx_filter = TransactionFilter(
             start_date=self.start_date_field.text.strip() or None,
             end_date=self.end_date_field.text.strip() or None,
@@ -264,20 +312,30 @@ class ReportsTab(MDBoxLayout):
             search_text=self.search_field.text.strip() or None,
         )
         self._filtered_txs = self.db.list_transactions(tx_filter)
-        total = sum(tx.amount for tx in self._filtered_txs)
-        self.summary_label.text = (
-            f"Showing {len(self._filtered_txs)} transaction(s) | Total: {format_inr(total)}"
-        )
-
-        if render_chart:
-            self._render_chart()
         self._render_transaction_rows()
 
-    def _render_chart(self) -> None:
+        if render_chart:
+            if defer_chart:
+                self._schedule_chart_render()
+            else:
+                self._render_chart()
+
+    def _chart_signature(self) -> tuple:
+        return (
+            self._chart_kind,
+            len(self._filtered_txs),
+            tuple((t.id, t.category, t.amount, t.tx_date) for t in self._filtered_txs[:100]),
+        )
+
+    def _render_chart(self, force: bool = False) -> None:
         for k, btn in self.chart_btn_map.items():
             is_sel = k == self._chart_kind
             btn.md_bg_color = COLOR_PRIMARY if is_sel else (0.90, 0.92, 0.95, 1)
             btn.text_color = (1, 1, 1, 1) if is_sel else (0.15, 0.15, 0.18, 1)
+
+        sig = self._chart_signature()
+        if not force and sig == self._last_chart_sig and self._chart_path.exists():
+            return
 
         try:
             if self._chart_kind == "pie":
@@ -298,11 +356,28 @@ class ReportsTab(MDBoxLayout):
             self.chart_image.source = ""
             self.chart_image.source = str(self._chart_path)
             self.chart_image.reload()
+            self._last_chart_sig = sig
         except Exception as exc:
             self.summary_label.text += f" (Chart unavailable: {exc})"
 
+    def _load_more_rows(self) -> None:
+        self._visible_limit += self.PAGE_SIZE
+        self._render_transaction_rows()
+
     def _render_transaction_rows(self) -> None:
         self.tx_list_box.clear_widgets()
+        total = sum(tx.amount for tx in self._filtered_txs)
+        total_count = len(self._filtered_txs)
+        shown_count = min(total_count, self._visible_limit)
+        if total_count > self.PAGE_SIZE:
+            self.summary_label.text = (
+                f"Showing {shown_count} of {total_count} transaction(s) | Total: {format_inr(total)}"
+            )
+        else:
+            self.summary_label.text = (
+                f"Showing {total_count} transaction(s) | Total: {format_inr(total)}"
+            )
+
         if not self._filtered_txs:
             self.tx_list_box.add_widget(
                 MDLabel(
@@ -314,8 +389,17 @@ class ReportsTab(MDBoxLayout):
             )
             return
 
-        for tx in self._filtered_txs:
+        for tx in self._filtered_txs[: self._visible_limit]:
             self.tx_list_box.add_widget(self._build_tx_row(tx))
+
+        remaining = total_count - self._visible_limit
+        if remaining > 0:
+            self.tx_list_box.add_widget(
+                MDFlatButton(
+                    text=f"Load More ({remaining} remaining)",
+                    on_release=lambda *_: self._load_more_rows(),
+                )
+            )
 
     def _build_tx_row(self, tx: Transaction) -> MDCard:
         card = MDCard(
@@ -357,9 +441,9 @@ class ReportsTab(MDBoxLayout):
 
         right = MDBoxLayout(
             orientation="horizontal",
-            spacing=dp(4),
+            spacing=dp(2),
             size_hint=(None, None),
-            width=dp(145),
+            width=dp(185),
             height=dp(44),
         )
         right.add_widget(
@@ -372,6 +456,12 @@ class ReportsTab(MDBoxLayout):
         )
         right.add_widget(
             MDIconButton(
+                icon="pencil-outline",
+                on_release=lambda _x, target_tx=tx: self._edit_tx_category(target_tx),
+            )
+        )
+        right.add_widget(
+            MDIconButton(
                 icon="delete-outline",
                 on_release=lambda _x, tid=tx.id, desc=title: self._confirm_delete(tid, desc),
             )
@@ -380,6 +470,14 @@ class ReportsTab(MDBoxLayout):
         card.add_widget(left)
         card.add_widget(right)
         return card
+
+    def _edit_tx_category(self, tx: Transaction) -> None:
+        def _after_edit(_updated: Transaction) -> None:
+            self.refresh()
+            if self.on_data_changed:
+                self.on_data_changed()
+
+        show_category_picker_dialog(self.db, tx, on_updated=_after_edit)
 
     def _confirm_delete(self, tx_id: int | None, desc: str) -> None:
         if tx_id is None:
