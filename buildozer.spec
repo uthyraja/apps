@@ -33,6 +33,7 @@ android.ndk = 28c
 android.archs = arm64-v8a
 android.accept_sdk_license = True
 android.skip_update = True
+android.release_artifact = apk
 
 p4a.branch = master
 

@@ -133,22 +133,29 @@ Available CLI options:
 
 *(Notes: On Wayland without `DISPLAY` set, prefix with `SDL_VIDEODRIVER=wayland`. Optional: set `GEMINI_API_KEY` in `.env` or Tab 4 Settings for `gemini-2.5-flash` AI parsing.)*
 
-### C. Recompile APK & Launch on Connected Android Phone After Modifications
+### C. Recompile Release APK & Launch on Connected Android Phone After Modifications
 
-1. **Incremental APK rebuild (~30–45s when only `.py` files changed):**
+1. **Incremental Release APK rebuild, zipalign, and v2/v3 signing (~30–45s when only `.py` files changed):**
    ```bash
    cd /home/dell/agy-demo
    export ACLOCAL_PATH=/home/dell/agy-demo/.buildozer/aclocal:/usr/share/aclocal
    export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
    export PATH=/usr/lib/jvm/java-17-openjdk-amd64/bin:$PATH
    source .venv/bin/activate
-   buildozer android debug
-   cp bin/myexpense-1.0.0-arm64-v8a-debug.apk MyExpense.apk
+   buildozer android release
+   /home/dell/Android/Sdk/build-tools/34.0.0/zipalign -f -p 4 \
+     bin/myexpense-1.0.0-arm64-v8a-release-unsigned.apk bin/myexpense-aligned.apk
+   /home/dell/Android/Sdk/build-tools/34.0.0/apksigner sign \
+     --ks .buildozer/myexpense-release.keystore --ks-key-alias myexpense \
+     --ks-pass file:.buildozer/.keystore.pass --out MyExpense.apk bin/myexpense-aligned.apk
+   rm -f bin/myexpense-aligned.apk
    ```
-   *(If you changed `requirements` or `android.ndk` in [buildozer.spec](buildozer.spec), clear cached build artifacts first with `rm -rf .buildozer/android/platform/build-arm64-v8a/build .buildozer/android/platform/build-arm64-v8a/dists` while keeping `packages/` cached.)*
+   *(If you changed `requirements` or `android.ndk` in [buildozer.spec](buildozer.spec), clear cached build artifacts first with `rm -rf .buildozer/android/platform/build-arm64-v8a/build .buildozer/android/platform/build-arm64-v8a/dists` while keeping `packages/` cached. Note: keep `.buildozer/myexpense-release.keystore` and `.buildozer/.keystore.pass` private—they are gitignored.)*
 
 2. **Install, launch, and check logs on your USB-connected Android phone:**
    ```bash
+   # If replacing an earlier debug-signed install, uninstall once first:
+   /home/dell/Android/Sdk/platform-tools/adb uninstall org.personal.myexpense.myexpense
    /home/dell/Android/Sdk/platform-tools/adb install -r /home/dell/agy-demo/MyExpense.apk
    /home/dell/Android/Sdk/platform-tools/adb logcat -c
    /home/dell/Android/Sdk/platform-tools/adb shell am start -n org.personal.myexpense.myexpense/org.kivy.android.PythonActivity
