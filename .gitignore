@@ -13,6 +13,7 @@ dist/
 bin/
 *.apk
 *.aab
+*.idsig
 
 # Secrets, local databases & runtime data
 .env
